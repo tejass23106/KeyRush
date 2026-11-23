@@ -574,7 +574,6 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
     />
   </Suspense>
 
-        ```
         {activeCountdown > 0 && (
           <div
             style={{

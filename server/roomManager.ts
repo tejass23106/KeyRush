@@ -637,6 +637,10 @@ export class RoomManager {
     return room;
   }
 
+  public getPlayerMapping(socketId: string): { roomCode: string; playerId: string } | undefined {
+    return this.socketToPlayer.get(socketId);
+  }
+
   public leaveRoom(
     socketId: string
   ): { room?: Room; playerName?: string } {

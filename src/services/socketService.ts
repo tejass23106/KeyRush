@@ -1,5 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { Room, Passage } from '../types/game';
+import { ChatMessage } from '../types/chat';
+
 interface MultiplayerSession {
   roomCode: string;
   playerId: string;
@@ -206,6 +208,27 @@ class SocketService {
 
   public onErrorMessage(callback: (error: string) => void) {
     this.socket?.on('error_message', callback);
+  }
+
+  // Chat Methods
+  public sendChatMessage(text: string): void {
+    this.socket?.emit('chat_message', { text });
+  }
+
+  public onChatMessage(callback: (message: ChatMessage) => void) {
+    this.socket?.on('chat_message', callback);
+  }
+
+  public onChatHistory(callback: (messages: ChatMessage[]) => void) {
+    this.socket?.on('chat_history', callback);
+  }
+
+  public offChatMessage() {
+    this.socket?.off('chat_message');
+  }
+
+  public offChatHistory() {
+    this.socket?.off('chat_history');
   }
 
   public removeAllListeners() {

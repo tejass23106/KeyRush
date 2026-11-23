@@ -52,6 +52,19 @@ roomManager.setRoomUpdateCallback((room, playerName) => {
 const leaderboardStore = new LeaderboardStore();
 const statisticsStore = new StatisticsStore();
 
+// Chat data structures (module-level)
+interface ChatMessage {
+  id: string;
+  roomCode: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  timestamp: number;
+}
+
+const chatHistory = new Map<string, ChatMessage[]>(); // roomCode → messages[]
+const chatRateLimiter = new Map<string, number>(); // socketId → lastMessageTime
+
 // Health Check Endpoint
 app.get('/health', (_req, res) => {
   res.json({
@@ -112,6 +125,13 @@ io.on('connection', (socket: Socket) => {
       }
 
       socket.join(result.room.code);
+
+      // Send chat history to the joining socket only
+      const history = chatHistory.get(result.room.code) ?? [];
+      if (history.length > 0) {
+        socket.emit('chat_history', history);
+      }
+
       if (callback) callback({ ok: true, room: result.room, playerId: result.player?.id });
       io.to(result.room.code).emit('room_updated', result.room);
     }
@@ -234,7 +254,11 @@ io.on('connection', (socket: Socket) => {
 
   // 8. Leave Room
   socket.on('leave_room', () => {
+    const mapping = roomManager.getPlayerMapping(socket.id);
+    const roomCodeBeforeLeave = mapping?.roomCode;
+
     const { room, playerName } = roomManager.leaveRoom(socket.id);
+    chatRateLimiter.delete(socket.id);
 
     if (room && playerName) {
       // Update the remaining players first.
@@ -251,13 +275,74 @@ io.on('connection', (socket: Socket) => {
     if (room) {
       socket.leave(room.code);
     }
+
+    // Clean up chat history if room is now empty / destroyed
+    if (roomCodeBeforeLeave) {
+      const stillExists = roomManager.getRoom(roomCodeBeforeLeave);
+      if (!stillExists) {
+        chatHistory.delete(roomCodeBeforeLeave);
+      }
+    }
+  });
+
+  // Chat message handler
+  socket.on('chat_message', ({ text }: { text: string }) => {
+    // Rate limiting: allow max 1 message per 500ms per socket
+    const now = Date.now();
+    const lastTime = chatRateLimiter.get(socket.id) ?? 0;
+    if (now - lastTime < 500) return;
+    chatRateLimiter.set(socket.id, now);
+
+    // Validate sender is in a room
+    const mapping = roomManager.getPlayerMapping(socket.id);
+    if (!mapping) return;
+
+    const room = roomManager.getRoom(mapping.roomCode);
+    if (!room) return;
+
+    const player = room.players.find((p) => p.id === mapping.playerId);
+    if (!player) return;
+
+    // Validate message
+    if (typeof text !== 'string') return;
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.length > 200) return;
+
+    // Build message with server-trusted sender identity
+    const msg: ChatMessage = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      roomCode: room.code,
+      senderId: player.id,
+      senderName: player.name, // server-trusted name, not from client
+      text: trimmed,
+      timestamp: Date.now(),
+    };
+
+    // Store in history (max 100 per room)
+    const history = chatHistory.get(room.code) ?? [];
+    history.push(msg);
+    if (history.length > 100) history.splice(0, history.length - 100);
+    chatHistory.set(room.code, history);
+
+    // Broadcast to room
+    io.to(room.code).emit('chat_message', msg);
   });
 
   // 9. Disconnect Handling
   socket.on('disconnect', () => {
+    const mapping = roomManager.getPlayerMapping(socket.id);
+    const roomCodeBeforeDisconnect = mapping?.roomCode;
+
     const { room } = roomManager.handleDisconnect(socket.id);
+    chatRateLimiter.delete(socket.id);
+
     if (room) {
       io.to(room.code).emit('room_updated', room);
+    }
+
+    // Clean up chat history if room was destroyed on disconnect
+    if (roomCodeBeforeDisconnect && !room) {
+      chatHistory.delete(roomCodeBeforeDisconnect);
     }
   });
 });

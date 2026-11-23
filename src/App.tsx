@@ -39,6 +39,11 @@ import {
 import type {
   ProgressionData,
 } from './utils/progression';
+
+import { ChatButton } from './components/ChatButton';
+import { ChatPanel } from './components/ChatPanel';
+import { ChatMessage } from './types/chat';
+
 function createRaceId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random()
     .toString(36)
@@ -74,6 +79,19 @@ export const App: React.FC = () => {
   );
 
   const [lastXpGain, setLastXpGain] = useState<number | null>(null);
+
+  // Chat State
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
+  const [hasUnreadChat, setHasUnreadChat] = useState<boolean>(false);
+
+  // Refs for use inside socket listeners
+  const isChatOpenRef = useRef<boolean>(false);
+  useEffect(() => { isChatOpenRef.current = isChatOpen; }, [isChatOpen]);
+
+  const displayNameRef = useRef<string>(displayName);
+  useEffect(() => { displayNameRef.current = displayName; }, [displayName]);
+
   useEffect(() => {
     const STORAGE_KEY = 'keyrush:settings:v1';
 
@@ -150,6 +168,9 @@ export const App: React.FC = () => {
           setCurrentPlayerId('');
           setPlayerLeftNotice(null);
           setMultiplayerCountdown(null);
+          setChatMessages([]);
+          setIsChatOpen(false);
+          setHasUnreadChat(false);
 
           setScreen('home');
         }, 4000);
@@ -257,10 +278,39 @@ export const App: React.FC = () => {
       setScreen('results');
     });
 
+    // Chat listeners
+    socketService.onChatMessage((msg: ChatMessage) => {
+      setChatMessages((prev) => {
+        if (prev.some((m) => m.id === msg.id)) return prev;
+        return [...prev, msg];
+      });
+      if (!isChatOpenRef.current) {
+        setHasUnreadChat(true);
+      }
+    });
+
+    socketService.onChatHistory((msgs: ChatMessage[]) => {
+      setChatMessages(msgs);
+    });
+
     return () => {
       socketService.removeAllListeners();
     };
   }, []);
+
+  // Chat Handlers
+  const handleOpenChat = () => {
+    setIsChatOpen(true);
+    setHasUnreadChat(false);
+  };
+
+  const handleCloseChat = () => {
+    setIsChatOpen(false);
+  };
+
+  const handleSendChatMessage = (text: string) => {
+    socketService.sendChatMessage(text);
+  };
 
   // Handlers
   const handleStartSoloRace = () => {
@@ -342,6 +392,9 @@ export const App: React.FC = () => {
     if (multiplayerRoom) {
       socketService.leaveRoom();
       setMultiplayerRoom(null);
+      setChatMessages([]);
+      setIsChatOpen(false);
+      setHasUnreadChat(false);
     }
     setScreen('home');
   };
@@ -471,6 +524,26 @@ export const App: React.FC = () => {
         onJoinedRoom={handleJoinedMultiplayerRoom}
         initialRoomCode={initialInviteCode}
       />
+
+      {/* Chat */}
+      {multiplayerRoom !== null && (screen === 'lobby' || screen === 'results') && (
+        <>
+          <ChatButton
+            hasUnread={hasUnreadChat}
+            onClick={handleOpenChat}
+          />
+          {isChatOpen && (
+            <ChatPanel
+              roomCode={multiplayerRoom.code}
+              currentPlayerId={currentPlayerId}
+              currentPlayerName={displayName}
+              messages={chatMessages}
+              onSendMessage={handleSendChatMessage}
+              onClose={handleCloseChat}
+            />
+          )}
+        </>
+      )}
 
       <footer
         style={{
