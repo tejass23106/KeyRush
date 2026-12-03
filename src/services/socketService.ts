@@ -6,6 +6,7 @@ interface MultiplayerSession {
   roomCode: string;
   playerId: string;
   playerName: string;
+  reconnectCredential?: string;
 }
 
 const SESSION_KEY = 'keyrush:multiplayer-session';
@@ -22,9 +23,10 @@ class SocketService {
   private onSessionRestoredCallback?: (data: {
     room: Room;
     playerId: string;
+    typingText?: string;
   }) => void;
   public onSessionRestored(
-    callback: (data: { room: Room; playerId: string }) => void
+    callback: (data: { room: Room; playerId: string; typingText?: string }) => void
   ) {
     this.onSessionRestoredCallback = callback;
   }
@@ -83,18 +85,21 @@ class SocketService {
             roomCode: session.roomCode,
             name: session.playerName,
             playerId: session.playerId,
+            reconnectCredential: session.reconnectCredential,
           },
-          (res: any) => {
+          (res: { ok?: boolean; room?: Room; playerId?: string; reconnectCredential?: string; typingText?: string }) => {
             if (res?.ok && res.room && res.playerId) {
               this.saveSession({
                 roomCode: res.room.code,
                 playerId: res.playerId,
                 playerName: session.playerName,
+                reconnectCredential: res.reconnectCredential ?? session.reconnectCredential,
               });
 
               this.onSessionRestoredCallback?.({
                 room: res.room,
                 playerId: res.playerId,
+                typingText: res.typingText,
               });
             } else {
               this.clearSession();
@@ -120,12 +125,30 @@ class SocketService {
   public createRoom(name: string): Promise<{ ok: boolean; roomCode?: string; room?: Room; playerId?: string; error?: string }> {
     return new Promise((resolve) => {
       const socket = this.connect();
-      socket.emit('create_room', { name }, (res: any) => {
+      let settled = false;
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, error: 'Room creation timed out. Please try again.' });
+        }
+      }, 8000);
+      socket.emit('create_room', { name }, (res: {
+        ok: boolean;
+        roomCode?: string;
+        room?: Room;
+        playerId?: string;
+        reconnectCredential?: string;
+        error?: string;
+      }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
         if (res.ok && res.room && res.playerId) {
           this.saveSession({
             roomCode: res.room.code,
             playerId: res.playerId,
             playerName: name,
+            reconnectCredential: res.reconnectCredential,
           });
         }
 
@@ -134,15 +157,33 @@ class SocketService {
     });
   }
 
-  public joinRoom(roomCode: string, name: string, playerId?: string): Promise<{ ok: boolean; room?: Room; playerId?: string; error?: string }> {
+  public joinRoom(roomCode: string, name: string, reconnectCredential?: string, playerId?: string): Promise<{ ok: boolean; room?: Room; playerId?: string; error?: string }> {
     return new Promise((resolve) => {
       const socket = this.connect();
-      socket.emit('join_room', { roomCode, name, playerId }, (res: any) => {
+      let settled = false;
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, error: 'Join request timed out. Please try again.' });
+        }
+      }, 8000);
+      socket.emit('join_room', { roomCode, name, playerId, reconnectCredential }, (res: {
+        ok: boolean;
+        room?: Room;
+        playerId?: string;
+        reconnectCredential?: string;
+        typingText?: string;
+        error?: string;
+      }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
         if (res.ok && res.room && res.playerId) {
           this.saveSession({
             roomCode: res.room.code,
             playerId: res.playerId,
             playerName: name,
+            reconnectCredential: res.reconnectCredential,
           });
         }
 
@@ -181,13 +222,22 @@ class SocketService {
   public onRoomUpdated(callback: (room: Room) => void) {
     this.socket?.on('room_updated', callback);
   }
+  public offRoomUpdated(callback: (room: Room) => void) {
+    this.socket?.off('room_updated', callback);
+  }
 
   public onRaceCountdown(callback: (seconds: number) => void) {
     this.socket?.on('race_countdown', callback);
   }
+  public offRaceCountdown(callback: (seconds: number) => void) {
+    this.socket?.off('race_countdown', callback);
+  }
 
   public onRaceStarted(callback: (data: { passage: Passage; startTimeMs: number }) => void) {
     this.socket?.on('race_started', callback);
+  }
+  public offRaceStarted(callback: (data: { passage: Passage; startTimeMs: number }) => void) {
+    this.socket?.off('race_started', callback);
   }
 
   public onPlayerProgressUpdated(
@@ -223,16 +273,29 @@ class SocketService {
     this.socket?.on('chat_history', callback);
   }
 
-  public offChatMessage() {
-    this.socket?.off('chat_message');
+  public offChatMessage(callback?: (message: ChatMessage) => void) {
+    this.socket?.off('chat_message', callback);
   }
 
-  public offChatHistory() {
-    this.socket?.off('chat_history');
+  public offChatHistory(callback?: (messages: ChatMessage[]) => void) {
+    this.socket?.off('chat_history', callback);
   }
 
   public removeAllListeners() {
-    this.socket?.removeAllListeners();
+    if (!this.socket) return;
+    const subscriptionEvents = [
+      'room_updated',
+      'race_countdown',
+      'race_started',
+      'player_progress_updated',
+      'player_finished',
+      'race_finished',
+      'error_message',
+      'chat_message',
+      'chat_history',
+      'player_left',
+    ] as const;
+    subscriptionEvents.forEach((event) => this.socket?.off(event));
   }
 }
 

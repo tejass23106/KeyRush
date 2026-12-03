@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { Player } from '../src/types/game';
+import type { Player } from '../src/types/game.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,7 +21,21 @@ export class LeaderboardStore {
       if (!fs.existsSync(DATA_FILE)) return [];
 
       const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-      return Array.isArray(data) ? data : [];
+      if (!Array.isArray(data)) return [];
+      return data.filter((item): item is LeaderboardEntry =>
+        item &&
+        typeof item.name === 'string' &&
+        Number.isFinite(item.bestWpm) &&
+        Number.isFinite(item.bestAccuracy) &&
+        Number.isFinite(item.racesPlayed) &&
+        Number.isFinite(item.raceWins)
+      ).map((item) => ({
+        name: item.name.trim().slice(0, 30),
+        bestWpm: Math.max(0, item.bestWpm),
+        bestAccuracy: Math.min(100, Math.max(0, item.bestAccuracy)),
+        racesPlayed: Math.max(0, Math.floor(item.racesPlayed)),
+        raceWins: Math.max(0, Math.floor(item.raceWins)),
+      }));
     } catch {
       console.error('Could not read leaderboard data.');
       return [];
@@ -29,7 +43,18 @@ export class LeaderboardStore {
   }
 
   private write(entries: LeaderboardEntry[]): void {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(entries, null, 2), 'utf8');
+    const tempFile = `${DATA_FILE}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tempFile, JSON.stringify(entries, null, 2), 'utf8');
+      fs.renameSync(tempFile, DATA_FILE);
+    } catch (error) {
+      console.error('Could not write leaderboard data.', error);
+      try {
+        if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+      } catch (cleanupError) {
+        console.error('Could not clean temporary leaderboard file.', cleanupError);
+      }
+    }
   }
 
   public getLeaderboard(): LeaderboardEntry[] {

@@ -1,4 +1,4 @@
-import { Passage } from '../types/game';
+import type { Passage } from '../types/game.js';
 
 export const PASSAGES: Passage[] = [
 {

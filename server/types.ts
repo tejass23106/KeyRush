@@ -1,4 +1,4 @@
-import { Room } from '../src/types/game';
+import { Room } from '../src/types/game.js';
 
 export interface CreateRoomResponse {
   ok: boolean;

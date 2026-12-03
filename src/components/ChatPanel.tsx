@@ -41,6 +41,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  useEffect(() => {
+    textareaRef.current?.focus();
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [onClose]);
+
   const handleSend = () => {
     const trimmed = inputText.trim();
     if (!trimmed) return;
@@ -60,12 +69,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-label="Room chat"
       style={{
         position: 'fixed',
         bottom: '90px',
-        right: '15%',
-        width: '360px',
-        maxHeight: '520px',
+        left: '24px',
+        width: 'min(360px, calc(100vw - 48px))',
+        maxHeight: 'min(520px, calc(100dvh - 120px))',
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: 'var(--bg-surface)',

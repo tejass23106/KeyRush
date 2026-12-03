@@ -14,7 +14,7 @@ export const ChatButton: React.FC<ChatButtonProps> = ({ hasUnread, onClick }) =>
       style={{
         position: 'fixed',
         bottom: '24px',
-        right: '15%',
+        left: '24px',
         zIndex: 999,
         width: '56px',
         height: '56px',

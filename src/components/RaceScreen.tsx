@@ -34,6 +34,7 @@ interface RaceScreenProps {
   multiplayerRoom?: Room | null;
   currentPlayerId?: string;
   multiplayerCountdown?: number | null;
+  initialMultiplayerText?: string;
   onLeaveRace: () => void;
   onRaceFinished: (stats: RaceStats) => void;
   onRestartRace: () => void;
@@ -122,12 +123,12 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
   multiplayerRoom = null,
   currentPlayerId,
   multiplayerCountdown = null,
+  initialMultiplayerText = '',
   onRaceFinished,
   onRestartRace,
 }) => {
   // local race state
   const [soloCountdown, setSoloCountdown] = useState<number>(3);
-  const [userInput, setUserInput] = useState<string>('');
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [isFinished, setIsFinished] = useState<boolean>(false);
 
@@ -152,6 +153,9 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
   const passageWindowRef = useRef<HTMLDivElement>(null);
 
   const isMultiplayer = !!multiplayerRoom;
+  const [userInput, setUserInput] = useState<string>(
+    isMultiplayer ? initialMultiplayerText : ''
+  );
   const isRaceInterrupted = Boolean(
     playerLeftNotice?.toLowerCase().includes('last player remaining')
   );
@@ -234,7 +238,12 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
       !isRaceInterrupted
     ) {
       if (!startTimeRef.current) {
-        startTimeRef.current = performance.now();
+        const serverStart = isMultiplayer
+          ? multiplayerRoom?.startTimeMs
+          : undefined;
+        startTimeRef.current = serverStart
+          ? performance.now() - (Date.now() - serverStart)
+          : performance.now();
       }
 
       // Start the engine when the race begins.
@@ -260,7 +269,13 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
       // Fade out and stop the engine on finish or cleanup.
       soundService.stopEngine();
     };
-  }, [activeCountdown, isFinished, isRaceInterrupted]);
+  }, [
+    activeCountdown,
+    isFinished,
+    isRaceInterrupted,
+    isMultiplayer,
+    multiplayerRoom?.startTimeMs,
+  ]);
 
 
 

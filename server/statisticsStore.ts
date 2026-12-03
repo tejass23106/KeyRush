@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { Room, WpmSample } from '../src/types/game';
+import type { Room, WpmSample } from '../src/types/game.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,11 +42,18 @@ export class StatisticsStore {
   }
 
   private write(records: MultiplayerRaceRecord[]): void {
-    fs.writeFileSync(
-      DATA_FILE,
-      JSON.stringify(records, null, 2),
-      'utf8'
-    );
+    const tempFile = `${DATA_FILE}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tempFile, JSON.stringify(records, null, 2), 'utf8');
+      fs.renameSync(tempFile, DATA_FILE);
+    } catch (error) {
+      console.error('Could not write multiplayer statistics.', error);
+      try {
+        if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+      } catch (cleanupError) {
+        console.error('Could not clean temporary statistics file.', cleanupError);
+      }
+    }
   }
 
   public recordRace(room: Room): void {
@@ -81,7 +88,7 @@ export class StatisticsStore {
         ),
         isFinished: player.isFinished,
         finishTimeSeconds: player.finishTimeSeconds,
-        wpmHistory: (player.wpmHistory ?? []).map((sample) => ({
+        wpmHistory: (player.wpmHistory ?? []).map((sample: WpmSample) => ({
           timeSeconds: sample.timeSeconds,
           wpm: sample.wpm,
         })),

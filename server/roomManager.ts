@@ -1,16 +1,26 @@
-import { Room, Player, CAR_COLORS } from '../src/types/game';
-import { PASSAGES } from '../src/data/passages';
+import { Room, Player, CAR_COLORS } from '../src/types/game.js';
+import { PASSAGES } from '../src/data/passages.js';
+import { randomBytes, createHash, timingSafeEqual } from 'crypto';
 interface PlayerTypingState {
   typedText: string;
   totalAttempts: number;
+  correctAttempts: number;
   mistakeCount: number;
+}
+interface ReconnectionRecord {
+  hash: Buffer;
+  playerId: string;
+  roomCode: string;
 }
 
 export class RoomManager {
   private rooms: Map<string, Room> = new Map();
   private socketToPlayer: Map<string, { roomCode: string; playerId: string }> = new Map();
   private disconnectTimers: Map<string, NodeJS.Timeout> = new Map();
+  private countdownTimers: Map<string, NodeJS.Timeout> = new Map();
   private typingStates: Map<string, PlayerTypingState> = new Map();
+  private reconnectionRecords: Map<string, ReconnectionRecord> = new Map();
+  private pendingCredentials: Map<string, string> = new Map();
 
   private generateRoomCode(): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -41,7 +51,7 @@ export class RoomManager {
     return this.rooms.get(code.toUpperCase());
   }
 
-  public createRoom(socketId: string, playerName: string): { room: Room; player: Player } {
+  public createRoom(socketId: string, playerName: string): { room: Room; player: Player; reconnectCredential: string } {
     let code = this.generateRoomCode();
     while (this.rooms.has(code)) {
       code = this.generateRoomCode();
@@ -77,16 +87,44 @@ export class RoomManager {
 
     this.rooms.set(code, room);
     this.socketToPlayer.set(socketId, { roomCode: code, playerId });
+    const reconnectCredential = this.issueReconnectionCredential(code, playerId);
+    this.typingStates.set(`${code}:${playerId}`, {
+      typedText: '',
+      totalAttempts: 0,
+      correctAttempts: 0,
+      mistakeCount: 0,
+    });
 
-    return { room, player };
+    return { room, player, reconnectCredential };
+  }
+
+  private issueReconnectionCredential(roomCode: string, playerId: string): string {
+    const credential = randomBytes(32).toString('base64url');
+    const hash = createHash('sha256').update(credential).digest();
+    const key = `${roomCode}:${playerId}`;
+    this.reconnectionRecords.set(key, {
+      hash,
+      playerId,
+      roomCode,
+    });
+    this.pendingCredentials.set(key, credential);
+    return credential;
+  }
+
+  public getReconnectionCredential(roomCode: string, playerId: string): string | undefined {
+    const key = `${roomCode}:${playerId}`;
+    const credential = this.pendingCredentials.get(key);
+    this.pendingCredentials.delete(key);
+    return credential;
   }
 
   public joinRoom(
     socketId: string,
     roomCode: string,
     playerName: string,
-    existingPlayerId?: string
-  ): { ok: boolean; room?: Room; player?: Player; error?: string } {
+    reconnectCredential?: string,
+    reconnectPlayerId?: string
+  ): { ok: boolean; room?: Room; player?: Player; reconnectCredential?: string; typingText?: string; error?: string } {
     const formattedCode = roomCode.trim().toUpperCase();
     const room = this.rooms.get(formattedCode);
 
@@ -94,12 +132,26 @@ export class RoomManager {
       return { ok: false, error: 'Room code not found.' };
     }
 
-    // 1. Authoritative check: Check if player already exists in room participants list
-    const existingPlayer = room.players.find(
-      (p: Player) => p.id === socketId || (existingPlayerId && p.id === existingPlayerId)
-    );
+    // Reconnection requires both a stable player ID and a cryptographically
+    // random credential whose SHA-256 hash is stored server-side.
+    if (reconnectCredential && reconnectPlayerId) {
+      const record = this.reconnectionRecords.get(`${formattedCode}:${reconnectPlayerId}`);
+      if (!record) {
+        return { ok: false, error: 'Invalid or expired reconnection credential.' };
+      }
+      const suppliedHash = createHash('sha256').update(reconnectCredential).digest();
+      if (
+        suppliedHash.length !== record.hash.length ||
+        !timingSafeEqual(suppliedHash, record.hash)
+      ) {
+        return { ok: false, error: 'Invalid or expired reconnection credential.' };
+      }
 
-    if (existingPlayer) {
+      const existingPlayer = room.players.find((p: Player) => p.id === reconnectPlayerId);
+      if (!existingPlayer) {
+        return { ok: false, error: 'Invalid or expired reconnection credential.' };
+      }
+
       // Preserve the original player ID across reconnections.
       const stablePlayerId = existingPlayer.id;
 
@@ -134,8 +186,16 @@ export class RoomManager {
         roomCode: formattedCode,
         playerId: stablePlayerId,
       });
+      const state = this.typingStates.get(`${room.code}:${stablePlayerId}`);
+      const rotatedCredential = this.issueReconnectionCredential(room.code, stablePlayerId);
 
-      return { ok: true, room, player: existingPlayer };
+      return {
+        ok: true,
+        room,
+        player: existingPlayer,
+        reconnectCredential: rotatedCredential,
+        typingText: state?.typedText ?? '',
+      };
     }
 
     // 2. Reject join if race is already in progress
@@ -191,8 +251,15 @@ export class RoomManager {
       roomCode: formattedCode,
       playerId,
     });
+    const joinReconnectCredential = this.issueReconnectionCredential(formattedCode, playerId);
+    this.typingStates.set(`${formattedCode}:${playerId}`, {
+      typedText: '',
+      totalAttempts: 0,
+      correctAttempts: 0,
+      mistakeCount: 0,
+    });
 
-    return { ok: true, room, player };
+    return { ok: true, room, player, reconnectCredential: joinReconnectCredential, typingText: '' };
   }
 
   public toggleReady(socketId: string): { room?: Room; player?: Player; error?: string } {
@@ -267,11 +334,30 @@ export class RoomManager {
       this.typingStates.set(`${room.code}:${p.id}`, {
         typedText: '',
         totalAttempts: 0,
+        correctAttempts: 0,
         mistakeCount: 0,
       });
     });
 
     return { ok: true, room };
+  }
+  public setCountdownTimer(roomCode: string, timer: NodeJS.Timeout): void {
+    this.cancelCountdown(roomCode);
+    this.countdownTimers.set(roomCode, timer);
+  }
+
+  public cancelCountdown(roomCode: string): void {
+    const timer = this.countdownTimers.get(roomCode);
+    if (timer) {
+      clearInterval(timer);
+      clearTimeout(timer);
+      this.countdownTimers.delete(roomCode);
+    }
+  }
+
+  public canStartCountdown(roomCode: string): boolean {
+    const room = this.rooms.get(roomCode);
+    return room?.state === 'COUNTDOWN';
   }
   public processTypingAction(
     socketId: string,
@@ -340,6 +426,8 @@ export class RoomManager {
 
       if (!isCorrect) {
         typingState.mistakeCount++;
+      } else {
+        typingState.correctAttempts++;
       }
 
       typingState.typedText += key;
@@ -375,10 +463,9 @@ export class RoomManager {
         ) / 10;
 
     player.accuracy =
-      passageText.length > 0
+      typingState.totalAttempts > 0
         ? Math.round(
-          (Math.max(0, passageText.length - typingState.mistakeCount) /
-            passageText.length) *
+          (typingState.correctAttempts / typingState.totalAttempts) *
           1000
         ) / 10
         : 100;
@@ -456,13 +543,9 @@ export class RoomManager {
         ) / 10;
 
     player.accuracy =
-      passageText.length > 0
+      typingState.totalAttempts > 0
         ? Math.round(
-          (Math.max(
-            0,
-            passageText.length - typingState.mistakeCount
-          ) /
-            passageText.length) *
+          (typingState.correctAttempts / typingState.totalAttempts) *
           1000
         ) / 10
         : 100;
@@ -535,6 +618,15 @@ export class RoomManager {
     const room = this.rooms.get(mapping.roomCode);
     if (!room) return { ok: false, error: 'Room not found.' };
 
+    const requestingPlayer = room.players.find((p: Player) => p.id === mapping.playerId);
+    if (!requestingPlayer || !requestingPlayer.isHost || room.hostId !== mapping.playerId) {
+      return { ok: false, error: 'Only the room host can reset the race.' };
+    }
+    if (room.state !== 'FINISHED') {
+      return { ok: false, error: 'The race can only be reset after it finishes.' };
+    }
+
+    this.cancelCountdown(room.code);
     room.state = 'WAITING';
     room.players.forEach((p: Player) => {
       p.progressRatio = 0;
@@ -578,6 +670,15 @@ export class RoomManager {
         nextHost.isReady = true;
         room.hostId = nextHost.id;
       }
+    }
+
+    if (
+      room.state === 'COUNTDOWN' &&
+      room.players.filter((p: Player) => p.isConnected).length < 2
+    ) {
+      this.cancelCountdown(room.code);
+      room.state = 'WAITING';
+      room.countdownSeconds = 3;
     }
 
     const timerKey = `${room.code}:${player.id}`;
@@ -631,6 +732,7 @@ export class RoomManager {
 
     if (room.players.length === 0) {
       this.rooms.delete(roomCode);
+      this.cancelCountdown(roomCode);
       return undefined;
     }
 
@@ -678,6 +780,7 @@ export class RoomManager {
     // Delete the room if nobody remains.
     if (room.players.length === 0) {
       this.rooms.delete(mapping.roomCode);
+      this.cancelCountdown(mapping.roomCode);
       return { playerName };
     }
 
@@ -692,6 +795,15 @@ export class RoomManager {
         newHost.isReady = true;
         room.hostId = newHost.id;
       }
+    }
+
+    if (
+      room.state === 'COUNTDOWN' &&
+      room.players.filter((p: Player) => p.isConnected).length < 2
+    ) {
+      this.cancelCountdown(room.code);
+      room.state = 'WAITING';
+      room.countdownSeconds = 3;
     }
 
     // Keep the current race state unchanged.

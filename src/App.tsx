@@ -61,6 +61,7 @@ export const App: React.FC = () => {
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
   const [multiplayerRoom, setMultiplayerRoom] = useState<Room | null>(null);
   const [multiplayerCountdown, setMultiplayerCountdown] = useState<number | null>(null);
+  const [multiplayerTypingText, setMultiplayerTypingText] = useState<string>('');
   const [currentPlayerId, setCurrentPlayerId] = useState<string>('');
   const [playerLeftNotice, setPlayerLeftNotice] = useState<string | null>(null);
   // Player progression
@@ -133,12 +134,13 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     socketService.connect();
-    socketService.onSessionRestored(({ room, playerId }) => {
+    socketService.onSessionRestored(({ room, playerId, typingText }) => {
       currentPlayerIdRef.current = playerId;
       activeMultiplayerRaceIdRef.current = '';
 
       setCurrentPlayerId(playerId);
       setMultiplayerRoom(room);
+      setMultiplayerTypingText(typingText ?? '');
       setMultiplayerCountdown(null);
 
       if (room.state === 'WAITING') {
@@ -340,6 +342,7 @@ export const App: React.FC = () => {
 
     setMultiplayerRoom(room);
     setCurrentPlayerId(playerId);
+    setMultiplayerTypingText('');
     setIsMultiplayerModalOpen(false);
     setScreen('lobby');
   };
@@ -498,6 +501,7 @@ export const App: React.FC = () => {
             playerLeftNotice={playerLeftNotice}
             currentPlayerId={currentPlayerId}
             multiplayerCountdown={multiplayerCountdown}
+            initialMultiplayerText={multiplayerTypingText}
             onRaceFinished={handleRaceFinished}
             onRestartRace={handleStartSoloRace}
             onLeaveRace={handleNavigateHome}
@@ -526,7 +530,7 @@ export const App: React.FC = () => {
       />
 
       {/* Chat */}
-      {multiplayerRoom !== null && (screen === 'lobby' || screen === 'results') && (
+      {multiplayerRoom !== null && (
         <>
           <ChatButton
             hasUnread={hasUnreadChat}
