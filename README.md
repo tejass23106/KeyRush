@@ -429,7 +429,7 @@ When a participant disconnects:
 
 - The server tracks the disconnected player.
 - A reconnection grace period is provided.
-- The player can reconnect using their existing player identity.
+- The player can reconnect using a private, server-issued reconnection credential.
 - The room state is maintained during the grace period.
 - Host reassignment is handled when the host disconnects.
 - Player departure is reflected in the room state.
@@ -470,10 +470,10 @@ WPM = (Correct Characters / 5) / Time in Minutes
 
 ### Accuracy
 
-Accuracy represents the proportion of correctly typed characters.
+Accuracy represents the proportion of character key attempts that are correct. Backspace/Delete does not count as an attempt.
 
 ```text
-Accuracy = (Correct Characters / Total Characters Typed) × 100
+Accuracy = (Correct Typing Attempts / Total Typing Attempts) × 100
 ```
 
 The exact metrics displayed depend on the race mode and the available race data.
@@ -904,7 +904,9 @@ The project provides the following npm scripts.
 | `npm run dev` | Starts frontend and backend together |
 | `npm run dev:client` | Starts the Vite frontend |
 | `npm run dev:server` | Starts the backend in watch mode |
-| `npm run build` | Type-checks and builds the frontend |
+| `npm run typecheck` | Type-checks frontend and backend |
+| `npm run test` | Runs the Vitest unit test suite |
+| `npm run build` | Type-checks frontend and backend, then builds the frontend |
 | `npm run build:client` | Builds the frontend |
 | `npm run start:server` | Starts the backend server |
 | `npm run preview` | Previews the production frontend build |

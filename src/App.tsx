@@ -61,6 +61,9 @@ export const App: React.FC = () => {
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
   const [multiplayerRoom, setMultiplayerRoom] = useState<Room | null>(null);
   const [multiplayerCountdown, setMultiplayerCountdown] = useState<number | null>(null);
+  const [multiplayerTypingText, setMultiplayerTypingText] = useState<string>('');
+  const [multiplayerTypingState, setMultiplayerTypingState] =
+    useState<{ totalAttempts: number; correctAttempts: number; mistakeCount: number; accuracy: number; elapsedSeconds: number } | null>(null);
   const [currentPlayerId, setCurrentPlayerId] = useState<string>('');
   const [playerLeftNotice, setPlayerLeftNotice] = useState<string | null>(null);
   // Player progression
@@ -133,13 +136,32 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     socketService.connect();
-    socketService.onSessionRestored(({ room, playerId }) => {
+    const handleSessionRestored = ({ room, playerId, typingState }: {
+      room: Room;
+      playerId: string;
+      typingState?: import('./services/socketService').RestoredTypingState;
+    }) => {
       currentPlayerIdRef.current = playerId;
-      activeMultiplayerRaceIdRef.current = '';
+      activeMultiplayerRaceIdRef.current =
+        room.raceId ?? '';
 
       setCurrentPlayerId(playerId);
       setMultiplayerRoom(room);
-      setMultiplayerCountdown(null);
+      setMultiplayerTypingText(typingState?.typedText ?? '');
+      setMultiplayerTypingState(typingState
+        ? {
+            totalAttempts: typingState.totalAttempts,
+            correctAttempts: typingState.correctAttempts,
+            mistakeCount: typingState.mistakeCount,
+            accuracy: typingState.accuracy,
+            elapsedSeconds: typingState.elapsedSeconds,
+          }
+        : null);
+      setMultiplayerCountdown(
+        room.state === 'COUNTDOWN' && room.countdownEndTimeMs
+          ? Math.max(0, Math.ceil((room.countdownEndTimeMs - Date.now()) / 1000))
+          : null
+      );
 
       if (room.state === 'WAITING') {
         setScreen('lobby');
@@ -151,8 +173,8 @@ export const App: React.FC = () => {
       } else if (room.state === 'FINISHED') {
         setScreen('results');
       }
-    });
-    socketService.onPlayerLeft(({ playerName, remainingPlayerCount }) => {
+    };
+    const handlePlayerLeft = ({ playerName, remainingPlayerCount }: { playerName: string; remainingPlayerCount: number }) => {
       if (remainingPlayerCount <= 1) {
         setPlayerLeftNotice(
           `${playerName} left. You are the last player remaining. Race ended.`
@@ -184,10 +206,17 @@ export const App: React.FC = () => {
       setTimeout(() => {
         setPlayerLeftNotice(null);
       }, 4000);
-    });
+    };
 
-    socketService.onRoomUpdated((room) => {
+    const handleRoomUpdated = (room: Room) => {
       setMultiplayerRoom(room);
+      if (room.state === 'COUNTDOWN' && room.countdownEndTimeMs) {
+        setMultiplayerCountdown(
+          Math.max(0, Math.ceil((room.countdownEndTimeMs - Date.now()) / 1000))
+        );
+      } else if (room.state !== 'COUNTDOWN') {
+        setMultiplayerCountdown(null);
+      }
       if (room.state === 'WAITING') {
         setScreen('lobby');
       } else if (room.state === 'COUNTDOWN' || room.state === 'RACING') {
@@ -196,22 +225,30 @@ export const App: React.FC = () => {
         setScreen('results');
       }
 
-    });
+    };
 
-
-    socketService.onRaceCountdown((seconds) => {
+    const handleRaceCountdown = (seconds: number) => {
       setMultiplayerCountdown(seconds);
-    });
+    };
 
-    socketService.onRaceStarted(({ passage: racePassage }) => {
-      activeMultiplayerRaceIdRef.current = createRaceId('multiplayer');
+    const handleRaceStarted = ({ passage: racePassage, raceId }: {
+      passage: Passage;
+      startTimeMs: number;
+      raceId: string;
+    }) => {
+      activeMultiplayerRaceIdRef.current = raceId;
       setLastXpGain(null);
       setPassage(racePassage);
       setMultiplayerCountdown(0);
       setScreen('racing');
-    });
+    };
 
-    socketService.onPlayerProgressUpdated(({ playerId, progressRatio, wpm, accuracy }) => {
+    const handlePlayerProgressUpdated = ({ playerId, progressRatio, wpm, accuracy }: {
+      playerId: string;
+      progressRatio: number;
+      wpm: number;
+      accuracy: number;
+    }) => {
       setMultiplayerRoom((room) => {
         if (!room) return room;
         const existing = room.players.find((player) => player.id === playerId);
@@ -223,9 +260,15 @@ export const App: React.FC = () => {
           ),
         };
       });
-    });
+    };
 
-    socketService.onPlayerFinished(({ playerId, rank, finishTimeSeconds, wpm, accuracy }) => {
+    const handlePlayerFinished = ({ playerId, rank, finishTimeSeconds, wpm, accuracy }: {
+      playerId: string;
+      rank: number;
+      finishTimeSeconds: number;
+      wpm: number;
+      accuracy: number;
+    }) => {
       if (
         playerId === currentPlayerIdRef.current &&
         activeMultiplayerRaceIdRef.current
@@ -271,15 +314,15 @@ export const App: React.FC = () => {
           ),
         };
       });
-    });
+    };
 
-    socketService.onRaceFinished(({ room }) => {
+    const handleRaceFinished = ({ room }: { room: Room }) => {
       setMultiplayerRoom(room);
       setScreen('results');
-    });
+    };
 
     // Chat listeners
-    socketService.onChatMessage((msg: ChatMessage) => {
+    const handleChatMessage = (msg: ChatMessage) => {
       setChatMessages((prev) => {
         if (prev.some((m) => m.id === msg.id)) return prev;
         return [...prev, msg];
@@ -287,14 +330,34 @@ export const App: React.FC = () => {
       if (!isChatOpenRef.current) {
         setHasUnreadChat(true);
       }
-    });
+    };
 
-    socketService.onChatHistory((msgs: ChatMessage[]) => {
+    const handleChatHistory = (msgs: ChatMessage[]) => {
       setChatMessages(msgs);
-    });
+    };
+
+    socketService.onSessionRestored(handleSessionRestored);
+    socketService.onPlayerLeft(handlePlayerLeft);
+    socketService.onRoomUpdated(handleRoomUpdated);
+    socketService.onRaceCountdown(handleRaceCountdown);
+    socketService.onRaceStarted(handleRaceStarted);
+    socketService.onPlayerProgressUpdated(handlePlayerProgressUpdated);
+    socketService.onPlayerFinished(handlePlayerFinished);
+    socketService.onRaceFinished(handleRaceFinished);
+    socketService.onChatMessage(handleChatMessage);
+    socketService.onChatHistory(handleChatHistory);
 
     return () => {
-      socketService.removeAllListeners();
+      socketService.offSessionRestored(handleSessionRestored);
+      socketService.offPlayerLeft(handlePlayerLeft);
+      socketService.offRoomUpdated(handleRoomUpdated);
+      socketService.offRaceCountdown(handleRaceCountdown);
+      socketService.offRaceStarted(handleRaceStarted);
+      socketService.offPlayerProgressUpdated(handlePlayerProgressUpdated);
+      socketService.offPlayerFinished(handlePlayerFinished);
+      socketService.offRaceFinished(handleRaceFinished);
+      socketService.offChatMessage(handleChatMessage);
+      socketService.offChatHistory(handleChatHistory);
     };
   }, []);
 
@@ -340,6 +403,8 @@ export const App: React.FC = () => {
 
     setMultiplayerRoom(room);
     setCurrentPlayerId(playerId);
+    setMultiplayerTypingText('');
+    setMultiplayerTypingState(null);
     setIsMultiplayerModalOpen(false);
     setScreen('lobby');
   };
@@ -498,6 +563,8 @@ export const App: React.FC = () => {
             playerLeftNotice={playerLeftNotice}
             currentPlayerId={currentPlayerId}
             multiplayerCountdown={multiplayerCountdown}
+            initialMultiplayerText={multiplayerTypingText}
+            initialTypingState={multiplayerTypingState}
             onRaceFinished={handleRaceFinished}
             onRestartRace={handleStartSoloRace}
             onLeaveRace={handleNavigateHome}
@@ -526,7 +593,7 @@ export const App: React.FC = () => {
       />
 
       {/* Chat */}
-      {multiplayerRoom !== null && (screen === 'lobby' || screen === 'results') && (
+      {multiplayerRoom !== null && (
         <>
           <ChatButton
             hasUnread={hasUnreadChat}

@@ -5,22 +5,39 @@ import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { RoomManager } from './roomManager';
-import { LeaderboardStore } from './leaderboardStore';
-import { StatisticsStore } from './statisticsStore';
+import { RoomManager } from './roomManager.js';
+import { LeaderboardStore } from './leaderboardStore.js';
+import { StatisticsStore } from './statisticsStore.js';
+import type { Room, Player } from '../src/types/game.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Load server/.env for local development without overriding hosted environment variables.
+const envFile = path.join(__dirname, '.env');
+if (fs.existsSync(envFile)) {
+  for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (match && process.env[match[1]] === undefined) {
+      process.env[match[1]] = match[2].replace(/^['"]|['"]$/g, '');
+    }
+  }
+}
+
 const app = express();
 const httpServer = createServer(app);
 
-// Configure CORS allowed origins from env variable or default to wildcard / local origins
+// Configure CORS origins explicitly in production.
 const allowedOriginsEnv = process.env.ALLOWED_ORIGINS;
-let corsOrigins: string | string[] = '*';
+let corsOrigins: string[] | string = [
+  'http://localhost:3000',
+  'http://localhost:5173',
+];
 
 if (allowedOriginsEnv && allowedOriginsEnv !== '*') {
   corsOrigins = allowedOriginsEnv.split(',').map((origin) => origin.trim());
+} else if (allowedOriginsEnv === '*' && process.env.NODE_ENV !== 'production') {
+  corsOrigins = '*';
 }
 
 app.use(
@@ -30,6 +47,12 @@ app.use(
   })
 );
 app.use(express.json());
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 
 const io = new Server(httpServer, {
   cors: {
@@ -41,7 +64,7 @@ const io = new Server(httpServer, {
 });
 
 const roomManager = new RoomManager();
-roomManager.setRoomUpdateCallback((room, playerName) => {
+roomManager.setRoomUpdateCallback((room: Room, playerName: string) => {
   io.to(room.code).emit('room_updated', room);
 
   io.to(room.code).emit('player_left', {
@@ -64,6 +87,26 @@ interface ChatMessage {
 
 const chatHistory = new Map<string, ChatMessage[]>(); // roomCode → messages[]
 const chatRateLimiter = new Map<string, number>(); // socketId → lastMessageTime
+const roomCreateLimiter = new Map<string, number[]>();
+const roomJoinLimiter = new Map<string, number[]>();
+const typingRateLimiter = new Map<string, { windowStart: number; count: number }>();
+
+function isRateLimited(
+  limiter: Map<string, number[]>,
+  socketId: string,
+  maxRequests: number,
+  windowMs: number
+): boolean {
+  const now = Date.now();
+  const recent = (limiter.get(socketId) ?? []).filter((timestamp) => now - timestamp < windowMs);
+  if (recent.length >= maxRequests) {
+    limiter.set(socketId, recent);
+    return true;
+  }
+  recent.push(now);
+  limiter.set(socketId, recent);
+  return false;
+}
 
 // Health Check Endpoint
 app.get('/health', (_req, res) => {
@@ -94,31 +137,90 @@ app.get('/api/statistics', (req, res) => {
 // Socket.IO Connection Handlers
 io.on('connection', (socket: Socket) => {
   // 1. Create Room
-  socket.on('create_room', ({ name }: { name: string }, callback) => {
+  socket.on('create_room', (payload: unknown, callback) => {
     try {
-      if (!name || typeof name !== 'string' || name.trim().length === 0) {
+      if (isRateLimited(roomCreateLimiter, socket.id, 5, 60_000)) {
+        if (typeof callback === 'function') {
+          callback({ ok: false, error: 'Too many room creation requests. Please wait.' });
+        }
+        return;
+      }
+      const name =
+        payload && typeof payload === 'object'
+          ? (payload as { name?: unknown }).name
+          : undefined;
+      if (
+        typeof name !== 'string' ||
+        name.trim().length === 0 ||
+        name.trim().length > 30
+      ) {
         if (callback) callback({ ok: false, error: 'Valid display name is required.' });
         return;
       }
-      const { room, player } = roomManager.createRoom(socket.id, name);
+      const { room, player, reconnectCredential } = roomManager.createRoom(socket.id, name);
       socket.join(room.code);
-      if (callback) callback({ ok: true, roomCode: room.code, room, playerId: player.id });
+      if (callback) callback({
+        ok: true,
+        roomCode: room.code,
+        room,
+        playerId: player.id,
+        reconnectCredential,
+        typingText: '',
+      });
       io.to(room.code).emit('room_updated', room);
-    } catch (err: any) {
-      if (callback) callback({ ok: false, error: err.message || 'Failed to create room.' });
+    } catch (error: unknown) {
+      console.error('Failed to create room.', error);
+      if (callback) callback({ ok: false, error: 'Failed to create room.' });
     }
   });
 
   // 2. Join Room
   socket.on(
     'join_room',
-    ({ roomCode, name, playerId }: { roomCode: string; name: string; playerId?: string }, callback) => {
+    (
+      payload: unknown,
+      callback
+    ) => {
+      if (isRateLimited(roomJoinLimiter, socket.id, 10, 60_000)) {
+        if (typeof callback === 'function') {
+          callback({ ok: false, error: 'Too many join requests. Please wait.' });
+        }
+        return;
+      }
+      const data =
+        payload && typeof payload === 'object'
+          ? payload as { roomCode?: unknown; name?: unknown; reconnectCredential?: unknown; playerId?: unknown }
+          : {};
+      const roomCode = typeof data.roomCode === 'string' ? data.roomCode : '';
+      const name = typeof data.name === 'string' ? data.name : '';
+      const reconnectCredential =
+        typeof data.reconnectCredential === 'string'
+          ? data.reconnectCredential
+          : undefined;
+      const reconnectPlayerId =
+        typeof data.playerId === 'string'
+          ? data.playerId
+          : undefined;
       if (!roomCode || typeof roomCode !== 'string') {
         if (callback) callback({ ok: false, error: 'Valid room code is required.' });
         return;
       }
+      if (!/^[A-Z2-9]{6}$/i.test(roomCode.trim())) {
+        if (callback) callback({ ok: false, error: 'Valid room code is required.' });
+        return;
+      }
+      if (name.trim().length === 0 || name.trim().length > 30) {
+        if (callback) callback({ ok: false, error: 'Valid display name is required.' });
+        return;
+      }
 
-      const result = roomManager.joinRoom(socket.id, roomCode, name, playerId);
+      const result = roomManager.joinRoom(
+        socket.id,
+        roomCode,
+        name,
+        reconnectCredential,
+        reconnectPlayerId
+      );
       if (!result.ok || !result.room) {
         if (callback) callback({ ok: false, error: result.error });
         return;
@@ -132,7 +234,13 @@ io.on('connection', (socket: Socket) => {
         socket.emit('chat_history', history);
       }
 
-      if (callback) callback({ ok: true, room: result.room, playerId: result.player?.id });
+      if (callback) callback({
+        ok: true,
+        room: result.room,
+        playerId: result.player?.id,
+        reconnectCredential: result.reconnectCredential,
+        typingState: result.typingState,
+      });
       io.to(result.room.code).emit('room_updated', result.room);
     }
   );
@@ -163,23 +271,41 @@ io.on('connection', (socket: Socket) => {
     io.to(room.code).emit('race_countdown', countdown);
 
     const countdownInterval = setInterval(() => {
+      if (!roomManager.canStartCountdown(room.code)) {
+        roomManager.cancelCountdown(room.code);
+        return;
+      }
       countdown -= 1;
       if (countdown > 0) {
         io.to(room.code).emit('race_countdown', countdown);
       } else {
         clearInterval(countdownInterval);
+        roomManager.cancelCountdown(room.code);
         room.state = 'RACING';
         room.startTimeMs = Date.now();
+        room.countdownStartTimeMs = undefined;
+        room.countdownEndTimeMs = undefined;
         io.to(room.code).emit('race_started', {
           passage: room.passage,
           startTimeMs: room.startTimeMs,
+          raceId: room.raceId,
         });
         io.to(room.code).emit('room_updated', room);
       }
     }, 1000);
+    roomManager.setCountdownTimer(room.code, countdownInterval);
   });
   // Server-authoritative typing action
-  socket.on('typing_action', (key: string) => {
+  socket.on('typing_action', (key: unknown) => {
+    if (typeof key !== 'string') return;
+    const now = Date.now();
+    const rate = typingRateLimiter.get(socket.id);
+    if (!rate || now - rate.windowStart >= 1000) {
+      typingRateLimiter.set(socket.id, { windowStart: now, count: 1 });
+    } else {
+      rate.count += 1;
+      if (rate.count > 100) return;
+    }
     const { room, player } = roomManager.processTypingAction(
       socket.id,
       key
@@ -195,27 +321,6 @@ io.on('connection', (socket: Socket) => {
     }
   });
 
-  // 5. Typing Progress Update
-  socket.on(
-    'update_progress',
-    ({ progressRatio, wpm, accuracy }: { progressRatio: number; wpm: number; accuracy: number }) => {
-      const { room, player } = roomManager.updatePlayerProgress(
-        socket.id,
-        progressRatio,
-        wpm,
-        accuracy
-      );
-
-      if (room && player) {
-        io.to(room.code).emit('player_progress_updated', {
-          playerId: player.id,
-          progressRatio: player.progressRatio,
-          wpm: player.wpm,
-          accuracy: player.accuracy,
-        });
-      }
-    }
-  );
 
   // Finish Race — server validates completion and calculates results.
   socket.on('finish_race', () => {
@@ -286,7 +391,9 @@ io.on('connection', (socket: Socket) => {
   });
 
   // Chat message handler
-  socket.on('chat_message', ({ text }: { text: string }) => {
+  socket.on('chat_message', (payload: unknown) => {
+    if (!payload || typeof payload !== 'object') return;
+    const text = (payload as { text?: unknown }).text;
     // Rate limiting: allow max 1 message per 500ms per socket
     const now = Date.now();
     const lastTime = chatRateLimiter.get(socket.id) ?? 0;
@@ -300,13 +407,17 @@ io.on('connection', (socket: Socket) => {
     const room = roomManager.getRoom(mapping.roomCode);
     if (!room) return;
 
-    const player = room.players.find((p) => p.id === mapping.playerId);
+    const player = room.players.find((p: Player) => p.id === mapping.playerId);
     if (!player) return;
 
     // Validate message
     if (typeof text !== 'string') return;
     const trimmed = text.trim();
-    if (!trimmed || trimmed.length > 200) return;
+    if (
+      !trimmed ||
+      trimmed.length > 200 ||
+      /[\u0000-\u0008\u000B\u000C\u0000-\u001F\u007F]/.test(trimmed)
+    ) return;
 
     // Build message with server-trusted sender identity
     const msg: ChatMessage = {
@@ -330,6 +441,9 @@ io.on('connection', (socket: Socket) => {
 
   // 9. Disconnect Handling
   socket.on('disconnect', () => {
+    roomCreateLimiter.delete(socket.id);
+    roomJoinLimiter.delete(socket.id);
+    typingRateLimiter.delete(socket.id);
     const mapping = roomManager.getPlayerMapping(socket.id);
     const roomCodeBeforeDisconnect = mapping?.roomCode;
 

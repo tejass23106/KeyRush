@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { Player } from '../src/types/game';
+import type { Player } from '../src/types/game.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,24 +16,55 @@ export interface LeaderboardEntry {
 }
 
 export class LeaderboardStore {
-  private read(): LeaderboardEntry[] {
+  private read(): { entries: LeaderboardEntry[]; usable: boolean } {
     try {
-      if (!fs.existsSync(DATA_FILE)) return [];
+      if (!fs.existsSync(DATA_FILE)) return { entries: [], usable: true };
 
-      const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-      return Array.isArray(data) ? data : [];
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
+      if (!raw.trim()) return { entries: [], usable: false };
+      const data: unknown = JSON.parse(raw);
+      if (!Array.isArray(data)) return { entries: [], usable: false };
+      const entries = data
+        .filter((item): item is Record<string, unknown> =>
+          item !== null &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).name === 'string' &&
+          typeof (item as Record<string, unknown>).bestWpm === 'number' &&
+          typeof (item as Record<string, unknown>).bestAccuracy === 'number' &&
+          typeof (item as Record<string, unknown>).racesPlayed === 'number' &&
+          typeof (item as Record<string, unknown>).raceWins === 'number'
+        )
+        .map((item) => ({
+          name: (item.name as string).trim().slice(0, 30),
+          bestWpm: Math.max(0, item.bestWpm as number),
+          bestAccuracy: Math.min(100, Math.max(0, item.bestAccuracy as number)),
+          racesPlayed: Math.max(0, Math.floor(item.racesPlayed as number)),
+          raceWins: Math.max(0, Math.floor(item.raceWins as number)),
+        }));
+      return { entries, usable: true };
     } catch {
       console.error('Could not read leaderboard data.');
-      return [];
+      return { entries: [], usable: false };
     }
   }
 
   private write(entries: LeaderboardEntry[]): void {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(entries, null, 2), 'utf8');
+    const tempFile = `${DATA_FILE}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tempFile, JSON.stringify(entries, null, 2), 'utf8');
+      fs.renameSync(tempFile, DATA_FILE);
+    } catch (error) {
+      console.error('Could not write leaderboard data.', error);
+      try {
+        if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+      } catch (cleanupError) {
+        console.error('Could not clean temporary leaderboard file.', cleanupError);
+      }
+    }
   }
 
   public getLeaderboard(): LeaderboardEntry[] {
-    return this.read()
+    return this.read().entries
       .sort(
         (a, b) =>
           b.raceWins - a.raceWins ||
@@ -44,7 +75,9 @@ export class LeaderboardStore {
   }
 
   public recordRace(players: Player[]): void {
-    const entries = this.read();
+    const read = this.read();
+    if (!read.usable) return;
+    const entries = read.entries;
 
     for (const player of players) {
       const name = player.name.trim().slice(0, 30);

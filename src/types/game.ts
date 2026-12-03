@@ -55,7 +55,10 @@ export interface Room {
   passage: Passage;
   players: Player[];
   countdownSeconds: number;
+  countdownStartTimeMs?: number;
+  countdownEndTimeMs?: number;
   startTimeMs?: number;
+  raceId?: string;
   maxPlayers: number;
 }
 
