@@ -9,6 +9,15 @@ interface MultiplayerSession {
   reconnectCredential?: string;
 }
 
+export interface RestoredTypingState {
+  typedText: string;
+  totalAttempts: number;
+  correctAttempts: number;
+  mistakeCount: number;
+  accuracy: number;
+  elapsedSeconds: number;
+}
+
 const SESSION_KEY = 'keyrush:multiplayer-session';
 
 // Configure server URL via Vite env variable with fallback for local dev
@@ -20,18 +29,28 @@ const SERVER_URL =
 
 class SocketService {
   private socket: Socket | null = null;
+  private subscriptions = new Map<string, Set<(...args: never[]) => void>>();
   private onSessionRestoredCallback?: (data: {
     room: Room;
     playerId: string;
-    typingText?: string;
+    typingState?: RestoredTypingState;
   }) => void;
   public onSessionRestored(
-    callback: (data: { room: Room; playerId: string; typingText?: string }) => void
+    callback: (data: { room: Room; playerId: string; typingState?: RestoredTypingState }) => void
   ) {
     this.onSessionRestoredCallback = callback;
   }
+  public offSessionRestored(callback: (data: { room: Room; playerId: string; typingState?: RestoredTypingState }) => void) {
+    if (this.onSessionRestoredCallback === callback) {
+      this.onSessionRestoredCallback = undefined;
+    }
+  }
   private saveSession(session: MultiplayerSession) {
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    } catch (error) {
+      console.error('Could not save multiplayer reconnection session.', error);
+    }
   }
 
   private getSession(): MultiplayerSession | null {
@@ -42,18 +61,30 @@ class SocketService {
 
       const session = JSON.parse(saved) as MultiplayerSession;
 
-      if (!session.roomCode || !session.playerId || !session.playerName) {
+      if (
+        !session ||
+        typeof session.roomCode !== 'string' ||
+        typeof session.playerId !== 'string' ||
+        typeof session.playerName !== 'string'
+      ) {
+        this.clearSession();
         return null;
       }
 
       return session;
-    } catch {
+    } catch (error) {
+      console.error('Could not restore multiplayer reconnection session.', error);
+      this.clearSession();
       return null;
     }
   }
 
   private clearSession() {
-    sessionStorage.removeItem(SESSION_KEY);
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+    } catch (error) {
+      console.error('Could not clear multiplayer reconnection session.', error);
+    }
   }
   public onPlayerLeft(
     callback: (data: {
@@ -62,6 +93,9 @@ class SocketService {
     }) => void
   ) {
     this.socket?.on('player_left', callback);
+  }
+  public offPlayerLeft(callback: (data: { playerName: string; remainingPlayerCount: number }) => void) {
+    this.socket?.off('player_left', callback);
   }
 
   public connect(): Socket {
@@ -87,7 +121,7 @@ class SocketService {
             playerId: session.playerId,
             reconnectCredential: session.reconnectCredential,
           },
-          (res: { ok?: boolean; room?: Room; playerId?: string; reconnectCredential?: string; typingText?: string }) => {
+          (res: { ok?: boolean; room?: Room; playerId?: string; reconnectCredential?: string; typingState?: RestoredTypingState }) => {
             if (res?.ok && res.room && res.playerId) {
               this.saveSession({
                 roomCode: res.room.code,
@@ -99,7 +133,7 @@ class SocketService {
               this.onSessionRestoredCallback?.({
                 room: res.room,
                 playerId: res.playerId,
-                typingText: res.typingText,
+                typingState: res.typingState,
               });
             } else {
               this.clearSession();
@@ -172,7 +206,7 @@ class SocketService {
         room?: Room;
         playerId?: string;
         reconnectCredential?: string;
-        typingText?: string;
+        typingState?: RestoredTypingState;
         error?: string;
       }) => {
         if (settled) return;
@@ -233,10 +267,10 @@ class SocketService {
     this.socket?.off('race_countdown', callback);
   }
 
-  public onRaceStarted(callback: (data: { passage: Passage; startTimeMs: number }) => void) {
+  public onRaceStarted(callback: (data: { passage: Passage; startTimeMs: number; raceId: string }) => void) {
     this.socket?.on('race_started', callback);
   }
-  public offRaceStarted(callback: (data: { passage: Passage; startTimeMs: number }) => void) {
+  public offRaceStarted(callback: (data: { passage: Passage; startTimeMs: number; raceId: string }) => void) {
     this.socket?.off('race_started', callback);
   }
 
@@ -245,19 +279,31 @@ class SocketService {
   ) {
     this.socket?.on('player_progress_updated', callback);
   }
+  public offPlayerProgressUpdated(callback: (data: { playerId: string; progressRatio: number; wpm: number; accuracy: number }) => void) {
+    this.socket?.off('player_progress_updated', callback);
+  }
 
   public onPlayerFinished(
     callback: (data: { playerId: string; rank: number; finishTimeSeconds: number; wpm: number; accuracy: number }) => void
   ) {
     this.socket?.on('player_finished', callback);
   }
+  public offPlayerFinished(callback: (data: { playerId: string; rank: number; finishTimeSeconds: number; wpm: number; accuracy: number }) => void) {
+    this.socket?.off('player_finished', callback);
+  }
 
   public onRaceFinished(callback: (data: { room: Room }) => void) {
     this.socket?.on('race_finished', callback);
   }
+  public offRaceFinished(callback: (data: { room: Room }) => void) {
+    this.socket?.off('race_finished', callback);
+  }
 
   public onErrorMessage(callback: (error: string) => void) {
     this.socket?.on('error_message', callback);
+  }
+  public offErrorMessage(callback: (error: string) => void) {
+    this.socket?.off('error_message', callback);
   }
 
   // Chat Methods

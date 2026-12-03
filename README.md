@@ -470,7 +470,7 @@ WPM = (Correct Characters / 5) / Time in Minutes
 
 ### Accuracy
 
-Accuracy represents the proportion of accepted typing attempts that are correct.
+Accuracy represents the proportion of character key attempts that are correct. Backspace/Delete does not count as an attempt.
 
 ```text
 Accuracy = (Correct Typing Attempts / Total Typing Attempts) × 100

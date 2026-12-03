@@ -87,6 +87,26 @@ interface ChatMessage {
 
 const chatHistory = new Map<string, ChatMessage[]>(); // roomCode → messages[]
 const chatRateLimiter = new Map<string, number>(); // socketId → lastMessageTime
+const roomCreateLimiter = new Map<string, number[]>();
+const roomJoinLimiter = new Map<string, number[]>();
+const typingRateLimiter = new Map<string, { windowStart: number; count: number }>();
+
+function isRateLimited(
+  limiter: Map<string, number[]>,
+  socketId: string,
+  maxRequests: number,
+  windowMs: number
+): boolean {
+  const now = Date.now();
+  const recent = (limiter.get(socketId) ?? []).filter((timestamp) => now - timestamp < windowMs);
+  if (recent.length >= maxRequests) {
+    limiter.set(socketId, recent);
+    return true;
+  }
+  recent.push(now);
+  limiter.set(socketId, recent);
+  return false;
+}
 
 // Health Check Endpoint
 app.get('/health', (_req, res) => {
@@ -117,8 +137,18 @@ app.get('/api/statistics', (req, res) => {
 // Socket.IO Connection Handlers
 io.on('connection', (socket: Socket) => {
   // 1. Create Room
-  socket.on('create_room', ({ name }: { name: string }, callback) => {
+  socket.on('create_room', (payload: unknown, callback) => {
     try {
+      if (isRateLimited(roomCreateLimiter, socket.id, 5, 60_000)) {
+        if (typeof callback === 'function') {
+          callback({ ok: false, error: 'Too many room creation requests. Please wait.' });
+        }
+        return;
+      }
+      const name =
+        payload && typeof payload === 'object'
+          ? (payload as { name?: unknown }).name
+          : undefined;
       if (
         typeof name !== 'string' ||
         name.trim().length === 0 ||
@@ -138,8 +168,9 @@ io.on('connection', (socket: Socket) => {
         typingText: '',
       });
       io.to(room.code).emit('room_updated', room);
-    } catch (err: any) {
-      if (callback) callback({ ok: false, error: err.message || 'Failed to create room.' });
+    } catch (error: unknown) {
+      console.error('Failed to create room.', error);
+      if (callback) callback({ ok: false, error: 'Failed to create room.' });
     }
   });
 
@@ -147,23 +178,28 @@ io.on('connection', (socket: Socket) => {
   socket.on(
     'join_room',
     (
-      payload: {
-        roomCode?: unknown;
-        name?: unknown;
-        reconnectCredential?: unknown;
-        playerId?: unknown;
-      },
+      payload: unknown,
       callback
     ) => {
-      const roomCode = typeof payload?.roomCode === 'string' ? payload.roomCode : '';
-      const name = typeof payload?.name === 'string' ? payload.name : '';
+      if (isRateLimited(roomJoinLimiter, socket.id, 10, 60_000)) {
+        if (typeof callback === 'function') {
+          callback({ ok: false, error: 'Too many join requests. Please wait.' });
+        }
+        return;
+      }
+      const data =
+        payload && typeof payload === 'object'
+          ? payload as { roomCode?: unknown; name?: unknown; reconnectCredential?: unknown; playerId?: unknown }
+          : {};
+      const roomCode = typeof data.roomCode === 'string' ? data.roomCode : '';
+      const name = typeof data.name === 'string' ? data.name : '';
       const reconnectCredential =
-        typeof payload?.reconnectCredential === 'string'
-          ? payload.reconnectCredential
+        typeof data.reconnectCredential === 'string'
+          ? data.reconnectCredential
           : undefined;
       const reconnectPlayerId =
-        typeof payload?.playerId === 'string'
-          ? payload.playerId
+        typeof data.playerId === 'string'
+          ? data.playerId
           : undefined;
       if (!roomCode || typeof roomCode !== 'string') {
         if (callback) callback({ ok: false, error: 'Valid room code is required.' });
@@ -203,7 +239,7 @@ io.on('connection', (socket: Socket) => {
         room: result.room,
         playerId: result.player?.id,
         reconnectCredential: result.reconnectCredential,
-        typingText: result.typingText,
+        typingState: result.typingState,
       });
       io.to(result.room.code).emit('room_updated', result.room);
     }
@@ -244,11 +280,15 @@ io.on('connection', (socket: Socket) => {
         io.to(room.code).emit('race_countdown', countdown);
       } else {
         clearInterval(countdownInterval);
+        roomManager.cancelCountdown(room.code);
         room.state = 'RACING';
         room.startTimeMs = Date.now();
+        room.countdownStartTimeMs = undefined;
+        room.countdownEndTimeMs = undefined;
         io.to(room.code).emit('race_started', {
           passage: room.passage,
           startTimeMs: room.startTimeMs,
+          raceId: room.raceId,
         });
         io.to(room.code).emit('room_updated', room);
       }
@@ -258,6 +298,14 @@ io.on('connection', (socket: Socket) => {
   // Server-authoritative typing action
   socket.on('typing_action', (key: unknown) => {
     if (typeof key !== 'string') return;
+    const now = Date.now();
+    const rate = typingRateLimiter.get(socket.id);
+    if (!rate || now - rate.windowStart >= 1000) {
+      typingRateLimiter.set(socket.id, { windowStart: now, count: 1 });
+    } else {
+      rate.count += 1;
+      if (rate.count > 100) return;
+    }
     const { room, player } = roomManager.processTypingAction(
       socket.id,
       key
@@ -393,6 +441,9 @@ io.on('connection', (socket: Socket) => {
 
   // 9. Disconnect Handling
   socket.on('disconnect', () => {
+    roomCreateLimiter.delete(socket.id);
+    roomJoinLimiter.delete(socket.id);
+    typingRateLimiter.delete(socket.id);
     const mapping = roomManager.getPlayerMapping(socket.id);
     const roomCodeBeforeDisconnect = mapping?.roomCode;
 

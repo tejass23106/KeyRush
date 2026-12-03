@@ -19,5 +19,13 @@ describe('typing calculations', () => {
   it('uses correct attempts divided by total attempts for accuracy', () => {
     expect(calculateAccuracy(18, 20)).toBe(90);
     expect(calculateAccuracy(0, 0)).toBe(100);
+    expect(calculateAccuracy(20, 20)).toBe(100);
+    expect(calculateAccuracy(0, 1)).toBe(0);
+  });
+
+  it('bounds accuracy and treats empty input as 100%', () => {
+    expect(calculateAccuracy(-1, 2)).toBe(0);
+    expect(calculateAccuracy(3, 0)).toBe(100);
+    expect(calculateAccuracy(999, 100)).toBe(100);
   });
 });

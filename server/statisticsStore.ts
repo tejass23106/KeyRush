@@ -28,16 +28,47 @@ export interface MultiplayerRaceRecord {
 }
 
 export class StatisticsStore {
-  private read(): MultiplayerRaceRecord[] {
+  private read(): { records: MultiplayerRaceRecord[]; usable: boolean } {
     try {
-      if (!fs.existsSync(DATA_FILE)) return [];
+      if (!fs.existsSync(DATA_FILE)) return { records: [], usable: true };
 
-      const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
+      if (!raw.trim()) return { records: [], usable: false };
+      const data: unknown = JSON.parse(raw);
 
-      return Array.isArray(data) ? data : [];
+      if (!Array.isArray(data)) return { records: [], usable: false };
+      const records = data.filter((record): record is MultiplayerRaceRecord =>
+        record !== null &&
+        typeof record === 'object' &&
+        typeof (record as MultiplayerRaceRecord).id === 'string' &&
+        typeof (record as MultiplayerRaceRecord).raceId === 'string' &&
+        typeof (record as MultiplayerRaceRecord).playerName === 'string' &&
+        typeof (record as MultiplayerRaceRecord).playedAt === 'string' &&
+        !Number.isNaN(Date.parse((record as MultiplayerRaceRecord).playedAt)) &&
+        Number.isFinite((record as MultiplayerRaceRecord).wpm) &&
+        Number.isFinite((record as MultiplayerRaceRecord).accuracy)
+      ).map((record) => ({
+        ...record,
+        wpm: Math.max(0, record.wpm),
+        accuracy: Math.min(100, Math.max(0, record.accuracy)),
+        progressRatio: Number.isFinite(record.progressRatio)
+          ? Math.min(1, Math.max(0, record.progressRatio))
+          : 0,
+        wpmHistory: Array.isArray(record.wpmHistory)
+          ? record.wpmHistory.filter((sample) =>
+              sample &&
+              Number.isFinite(sample.timeSeconds) &&
+              Number.isFinite(sample.wpm)
+            ).map((sample) => ({
+              timeSeconds: Math.max(0, sample.timeSeconds),
+              wpm: Math.max(0, sample.wpm),
+            }))
+          : [],
+      }));
+      return { records, usable: true };
     } catch {
       console.error('Could not read multiplayer statistics.');
-      return [];
+      return { records: [], usable: false };
     }
   }
 
@@ -57,10 +88,13 @@ export class StatisticsStore {
   }
 
   public recordRace(room: Room): void {
-    const records = this.read();
+    const read = this.read();
+    if (!read.usable) return;
+    const records = read.records;
 
     const playedAt = new Date().toISOString();
-    const raceId = `${room.code}-${Date.now()}`;
+    const raceId = room.raceId ?? `${room.code}-${Date.now()}`;
+    if (records.some((record) => record.raceId === raceId)) return;
 
     for (const player of room.players) {
       const playerName = player.name.trim().slice(0, 30);
@@ -112,7 +146,7 @@ export class StatisticsStore {
 
     if (!key) return [];
 
-    return this.read()
+    return this.read().records
       .filter(
         (record) => record.playerName.trim().toLowerCase() === key
       )
@@ -124,6 +158,6 @@ export class StatisticsStore {
   }
 
   public getAllRecords(): MultiplayerRaceRecord[] {
-    return this.read();
+    return this.read().records;
   }
 }

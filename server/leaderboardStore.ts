@@ -16,29 +16,35 @@ export interface LeaderboardEntry {
 }
 
 export class LeaderboardStore {
-  private read(): LeaderboardEntry[] {
+  private read(): { entries: LeaderboardEntry[]; usable: boolean } {
     try {
-      if (!fs.existsSync(DATA_FILE)) return [];
+      if (!fs.existsSync(DATA_FILE)) return { entries: [], usable: true };
 
-      const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-      if (!Array.isArray(data)) return [];
-      return data.filter((item): item is LeaderboardEntry =>
-        item &&
-        typeof item.name === 'string' &&
-        Number.isFinite(item.bestWpm) &&
-        Number.isFinite(item.bestAccuracy) &&
-        Number.isFinite(item.racesPlayed) &&
-        Number.isFinite(item.raceWins)
-      ).map((item) => ({
-        name: item.name.trim().slice(0, 30),
-        bestWpm: Math.max(0, item.bestWpm),
-        bestAccuracy: Math.min(100, Math.max(0, item.bestAccuracy)),
-        racesPlayed: Math.max(0, Math.floor(item.racesPlayed)),
-        raceWins: Math.max(0, Math.floor(item.raceWins)),
-      }));
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
+      if (!raw.trim()) return { entries: [], usable: false };
+      const data: unknown = JSON.parse(raw);
+      if (!Array.isArray(data)) return { entries: [], usable: false };
+      const entries = data
+        .filter((item): item is Record<string, unknown> =>
+          item !== null &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).name === 'string' &&
+          typeof (item as Record<string, unknown>).bestWpm === 'number' &&
+          typeof (item as Record<string, unknown>).bestAccuracy === 'number' &&
+          typeof (item as Record<string, unknown>).racesPlayed === 'number' &&
+          typeof (item as Record<string, unknown>).raceWins === 'number'
+        )
+        .map((item) => ({
+          name: (item.name as string).trim().slice(0, 30),
+          bestWpm: Math.max(0, item.bestWpm as number),
+          bestAccuracy: Math.min(100, Math.max(0, item.bestAccuracy as number)),
+          racesPlayed: Math.max(0, Math.floor(item.racesPlayed as number)),
+          raceWins: Math.max(0, Math.floor(item.raceWins as number)),
+        }));
+      return { entries, usable: true };
     } catch {
       console.error('Could not read leaderboard data.');
-      return [];
+      return { entries: [], usable: false };
     }
   }
 
@@ -58,7 +64,7 @@ export class LeaderboardStore {
   }
 
   public getLeaderboard(): LeaderboardEntry[] {
-    return this.read()
+    return this.read().entries
       .sort(
         (a, b) =>
           b.raceWins - a.raceWins ||
@@ -69,7 +75,9 @@ export class LeaderboardStore {
   }
 
   public recordRace(players: Player[]): void {
-    const entries = this.read();
+    const read = this.read();
+    if (!read.usable) return;
+    const entries = read.entries;
 
     for (const player of players) {
       const name = player.name.trim().slice(0, 30);

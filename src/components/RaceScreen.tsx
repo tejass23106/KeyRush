@@ -35,6 +35,13 @@ interface RaceScreenProps {
   currentPlayerId?: string;
   multiplayerCountdown?: number | null;
   initialMultiplayerText?: string;
+  initialTypingState?: {
+    totalAttempts: number;
+    correctAttempts: number;
+    mistakeCount: number;
+    accuracy: number;
+    elapsedSeconds: number;
+  } | null;
   onLeaveRace: () => void;
   onRaceFinished: (stats: RaceStats) => void;
   onRestartRace: () => void;
@@ -124,24 +131,27 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
   currentPlayerId,
   multiplayerCountdown = null,
   initialMultiplayerText = '',
+  initialTypingState = null,
   onRaceFinished,
   onRestartRace,
 }) => {
   // local race state
   const [soloCountdown, setSoloCountdown] = useState<number>(3);
-  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(
+    initialTypingState?.elapsedSeconds ?? 0
+  );
   const [isFinished, setIsFinished] = useState<boolean>(false);
 
   // Historical typing statistics.
-  const totalAttemptsRef = useRef<number>(0);
-  const correctAttemptsRef = useRef<number>(0);
+  const totalAttemptsRef = useRef<number>(initialTypingState?.totalAttempts ?? 0);
+  const correctAttemptsRef = useRef<number>(initialTypingState?.correctAttempts ?? 0);
 
   // Mistakes permanently reduce accuracy.
-  const mistakeCountRef = useRef<number>(0);
-  const accuracyRef = useRef<number>(100);
+  const mistakeCountRef = useRef<number>(initialTypingState?.mistakeCount ?? 0);
+  const accuracyRef = useRef<number>(initialTypingState?.accuracy ?? 100);
 
   const [currentAccuracy, setCurrentAccuracy] =
-    useState<number>(100);
+    useState<number>(initialTypingState?.accuracy ?? 100);
   const wpmHistoryRef = useRef<WpmSample[]>([]);
   const lastWpmSampleSecondRef = useRef<number>(-1);
 
@@ -161,8 +171,11 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
   );
 
   const activeCountdown = isMultiplayer
-    ? multiplayerCountdown !== null
-      ? multiplayerCountdown
+    ? multiplayerRoom.state === 'COUNTDOWN'
+      ? multiplayerCountdown ??
+        (multiplayerRoom.countdownEndTimeMs
+          ? Math.max(0, Math.ceil((multiplayerRoom.countdownEndTimeMs - Date.now()) / 1000))
+          : 3)
       : 0
     : soloCountdown;
   // Countdown sound effects
@@ -243,7 +256,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
           : undefined;
         startTimeRef.current = serverStart
           ? performance.now() - (Date.now() - serverStart)
-          : performance.now();
+          : performance.now() - ((initialTypingState?.elapsedSeconds ?? 0) * 1000);
       }
 
       // Start the engine when the race begins.
@@ -425,28 +438,14 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
         correctAttemptsRef.current += 1;
         soundService.playTyping();
       } else {
-        // Record a permanent mistake.
         mistakeCountRef.current += 1;
-
-        // Accuracy is based on the full passage length.
-        // Correct typing and Backspace cannot restore lost accuracy.
-        const remainingScore = Math.max(
-          0,
-          raceText.length - mistakeCountRef.current
-        );
-
-        const nextAccuracy = calculateAccuracy(
-          remainingScore,
-          raceText.length
-        );
-
-        accuracyRef.current = Math.min(
-          accuracyRef.current,
-          nextAccuracy
-        );
-
-        setCurrentAccuracy(accuracyRef.current);
       }
+      const nextAccuracy = calculateAccuracy(
+        correctAttemptsRef.current,
+        totalAttemptsRef.current
+      );
+      accuracyRef.current = nextAccuracy;
+      setCurrentAccuracy(nextAccuracy);
     }
 
 
